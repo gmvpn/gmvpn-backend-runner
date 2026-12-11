@@ -1,0 +1,85 @@
+name: Runner connection smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-runner-smoke
+  cancel-in-progress: false
+
+jobs:
+  verify-private-source-access:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate required cross-repository credentials
+        env:
+          BACKEND_SOURCE_TOKEN: ${{ secrets.BACKEND_SOURCE_TOKEN }}
+          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$BACKEND_SOURCE_TOKEN" || {
+            echo "::error::Missing BACKEND_SOURCE_TOKEN repository secret."
+            exit 1
+          }
+          test -n "$DATA_REPO_TOKEN" || {
+            echo "::error::Missing DATA_REPO_TOKEN repository secret."
+            exit 1
+          }
+
+      - name: Checkout private backend source
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend
+          ref: main
+          path: backend
+          token: ${{ secrets.BACKEND_SOURCE_TOKEN }}
+          fetch-depth: 1
+
+      - name: Checkout Telegram scraper
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-telegram-scraper
+          ref: main
+          path: telegram-discovery
+          fetch-depth: 1
+
+      - name: Checkout persistent backend data
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          fetch-depth: 1
+
+      - name: Verify checked-out components
+        run: |
+          set -euo pipefail
+          test -s backend/run_scheduled.py
+          test -s backend/requirements.txt
+          test -s backend/check_schedule.py
+          test -d backend/app
+          test -d telegram-discovery
+          test -s state/backend.sqlite3
+
+      - name: Validate SQLite database
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("state/backend.sqlite3")
+          try:
+              result = db.execute("PRAGMA quick_check").fetchone()
+              if not result or result[0] != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {result}")
+              print("Persistent SQLite database integrity: ok")
+          finally:
+              db.close()
+          PY
+
+      - name: Compile backend Python source
+        run: python3 -m compileall -q backend
